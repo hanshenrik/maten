@@ -11,6 +11,7 @@ import {
 import {
   formatItemAmount,
   planShoppingListAdditions,
+  shoppingItemKey,
 } from "../utils/shoppingList";
 import { CheckboxButton } from "./forms/CheckboxButton";
 import { Field } from "./forms/Field";
@@ -174,10 +175,22 @@ export const ShoppingList = ({
     setSaving(true);
 
     try {
+      // Adding something that's already been bought takes it off the
+      // "already added" list instead of starting a duplicate line.
+      const bought = completedItems.find(
+        (item) =>
+          shoppingItemKey(item.name, item.unit) ===
+          shoppingItemKey(draft.name.trim(), draft.unit),
+      );
+
       const { updates, inserts } = planShoppingListAdditions(
-        // Completed items are already bought, so we never merge into those.
-        // No amount means one of the thing, so adding it again gives you 2.
-        activeItems.map((item) => ({ ...item, amount: item.amount ?? 1 })),
+        // Completed items are already bought, so only a name match merges
+        // into one. No amount means one of the thing, so adding it again
+        // gives you 2.
+        [
+          ...activeItems.map((item) => ({ ...item, amount: item.amount ?? 1 })),
+          ...(bought ? [{ ...bought, amount: bought.amount ?? 1 }] : []),
+        ],
         [
           {
             name: draft.name.trim(),
@@ -192,7 +205,11 @@ export const ShoppingList = ({
         // Same name and unit is already on the list: bump the amount
         const { error } = await supabase
           .from("shopping_items")
-          .update({ name: update.name, amount: update.amount })
+          .update({
+            name: update.name,
+            amount: update.amount,
+            completed: false,
+          })
           .eq("id", update.id);
         if (error) throw error;
 
@@ -201,7 +218,12 @@ export const ShoppingList = ({
           const merged = current.find((item) => item.id === update.id);
           if (!merged) return current;
           return [
-            { ...merged, name: update.name, amount: update.amount },
+            {
+              ...merged,
+              name: update.name,
+              amount: update.amount,
+              completed: false,
+            },
             ...current.filter((item) => item.id !== update.id),
           ];
         });
