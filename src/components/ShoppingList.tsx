@@ -269,6 +269,26 @@ export const ShoppingList = ({
   const handleToggle = async (item: ShoppingItem) => {
     const completed = !item.completed;
     try {
+      // Checking something already in the "already added" list doesn't need a
+      // second line: the name is the whole identity there, so the row is
+      // dropped instead of joining its exact-name twin. Shop, amount and unit
+      // don't matter.
+      if (completed) {
+        const twin = completedItems.find(
+          (i) => i.id !== item.id && i.name === item.name,
+        );
+        if (twin) {
+          const { error } = await supabase
+            .from("shopping_items")
+            .delete()
+            .eq("id", item.id);
+          if (error) throw error;
+
+          setItems((current) => current.filter((i) => i.id !== item.id));
+          return;
+        }
+      }
+
       const { error } = await supabase
         .from("shopping_items")
         .update({ completed })
