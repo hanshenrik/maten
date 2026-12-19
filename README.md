@@ -15,6 +15,37 @@ npm run dev
 
 Node version is pinned in `.tool-versions`.
 
+## Database migrations
+
+Migration files live in `supabase/migrations`. To apply pending migrations to
+a local database:
+
+```sh
+npx supabase start
+npx supabase migration up
+```
+
+To apply them to a linked Supabase project:
+
+```sh
+npx supabase login
+npx supabase link --project-ref <your-project-ref>
+npx supabase migration list
+npx supabase db push --dry-run
+npx supabase db push
+```
+
+The project ref is the subdomain in `https://<project-ref>.supabase.co`.
+Review the migration list and dry run first: `db push` applies every pending
+migration, not just the newest file. Apply migrations before deploying code
+that depends on them. A migration can also be run manually in the Supabase SQL
+Editor.
+
+The shopping-list ordering migration is
+`supabase/migrations/20261219120000_shopping_item_sort_order.sql`. It adds a
+nullable `sort_order` column and an index; existing items keep the newest-first
+fallback until they are manually reordered.
+
 ## Scripts
 
 | Script            | What it does                                |

@@ -903,7 +903,7 @@ export const ShoppingList = ({
           getLabel={(option) => option.label}
           id="shopping-sort"
           placeholder="Sorter"
-          className="w-32"
+          className="w-40"
         />
       </Field>
 
