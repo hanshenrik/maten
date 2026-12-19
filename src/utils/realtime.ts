@@ -87,6 +87,7 @@ interface Row {
   amount: number | null;
   unit: string;
   completed: boolean;
+  sort_order?: number | null;
   notes?: string | null;
   created_at: string;
 }

@@ -1,4 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AnimatePresence,
+  Reorder,
+  motion,
+  useDragControls,
+} from "motion/react";
 import { Icon } from "./ui/Icon";
 import { supabase } from "../lib/supabase";
 import type { ShoppingItem, ShoppingItemLog } from "../types";
@@ -41,12 +47,15 @@ const emptyDraft = { name: "", amount: "", unit: "", shop: "" };
 const nameKey = (name: string) => (name || "").trim().toLowerCase();
 
 /** How the list can be ordered. */
-type SortMode = "alpha" | "shop" | "added";
+type SortMode = "alpha" | "shop" | "added" | "manual";
 
 const SORT_STORAGE_KEY = "shopping-list-sort";
 
 const isSortMode = (value: string | null): value is SortMode =>
-  value === "alpha" || value === "shop" || value === "added";
+  value === "alpha" ||
+  value === "shop" ||
+  value === "added" ||
+  value === "manual";
 
 const readStoredSortMode = (): SortMode => {
   try {
@@ -61,6 +70,7 @@ const SORT_OPTIONS: { value: SortMode; label: string }[] = [
   { value: "alpha", label: "Alfabetisk" },
   { value: "shop", label: "Butikk" },
   { value: "added", label: "Lagt til" },
+  { value: "manual", label: "Egendefinert" },
 ];
 
 const itemSubLabel = (item: ShoppingItem) =>
@@ -70,6 +80,117 @@ const itemSubLabel = (item: ShoppingItem) =>
 
 const itemEndLabel = (item: ShoppingItem) => item.shop?.trim() || "";
 
+const compareManualItems = (a: ShoppingItem, b: ShoppingItem) => {
+  const positionA = a.sort_order ?? null;
+  const positionB = b.sort_order ?? null;
+  if (positionA === null && positionB === null)
+    return b.created_at.localeCompare(a.created_at);
+  if (positionA === null) return -1;
+  if (positionB === null) return 1;
+  return positionA - positionB || b.created_at.localeCompare(a.created_at);
+};
+
+const rowAnimation = {
+  layout: true as const,
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0, transition: { duration: 0.2 } },
+};
+
+interface ShoppingItemRowProps {
+  item: ShoppingItem;
+  reorderable: boolean;
+  swipeEnabled: boolean;
+  onSwipeCheck: () => void;
+  onReorderEnd: () => void;
+  children: React.ReactNode;
+}
+
+const ShoppingItemRow = ({
+  item,
+  reorderable,
+  swipeEnabled,
+  onSwipeCheck,
+  onReorderEnd,
+  children,
+}: ShoppingItemRowProps) => {
+  const dragControls = useDragControls();
+  const dragged = useRef(false);
+
+  const content = (
+    <>
+      {reorderable && (
+        <div
+          onPointerDown={(event) => dragControls.start(event)}
+          className="text-text-muted/30 hover:text-text flex cursor-grab touch-none items-center pt-4 transition-colors active:cursor-grabbing"
+          title="Dra for å flytte"
+        >
+          <Icon icon={ui.dragHandle} className="h-6 w-6" />
+        </div>
+      )}
+      <div className="relative min-w-0 flex-1">
+        {swipeEnabled && (
+          <div
+            aria-hidden
+            className="bg-primary/10 text-primary absolute inset-0 flex items-center justify-end rounded-xl pr-5"
+          >
+            <Icon icon={ui.checked} className="h-6 w-6" />
+          </div>
+        )}
+        <motion.div
+          className="relative"
+          drag={swipeEnabled ? "x" : false}
+          dragConstraints={{ left: -120, right: 0 }}
+          dragElastic={0.1}
+          dragSnapToOrigin
+          style={{ touchAction: "pan-y" }}
+          onDragStart={() => {
+            dragged.current = true;
+          }}
+          onDragEnd={(_, info) => {
+            if (swipeEnabled && info.offset.x < -80) onSwipeCheck();
+            setTimeout(() => {
+              dragged.current = false;
+            }, 0);
+          }}
+          onClickCapture={(event) => {
+            if (!dragged.current) return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          {children}
+        </motion.div>
+      </div>
+    </>
+  );
+
+  if (reorderable) {
+    return (
+      <Reorder.Item
+        value={item}
+        dragListener={false}
+        dragControls={dragControls}
+        onDragEnd={onReorderEnd}
+        className="flex items-start gap-1"
+        {...rowAnimation}
+      >
+        {content}
+      </Reorder.Item>
+    );
+  }
+
+  return (
+    <motion.li
+      className="flex items-start"
+      {...rowAnimation}
+      exit={{ opacity: 0, x: -96, transition: { duration: 0.2 } }}
+    >
+      {content}
+    </motion.li>
+  );
+};
+
 export const ShoppingList = ({
   initialItems,
   initialLog,
@@ -77,6 +198,9 @@ export const ShoppingList = ({
   householdId,
 }: ShoppingListProps) => {
   const [items, setItems] = useState(initialItems);
+  const [manualOrder, setManualOrder] = useState<string[]>(() =>
+    [...initialItems].sort(compareManualItems).map((item) => item.id),
+  );
   // Only the id and name are needed to suggest; rows from other clients
   // arrive without the rest anyway.
   const [log, setLog] = useState(() =>
@@ -98,7 +222,20 @@ export const ShoppingList = ({
   const [pendingLogDelete, setPendingLogDelete] = useState<ShoppingItem | null>(
     null,
   );
+  const [lastChecked, setLastChecked] = useState<{
+    item: ShoppingItem;
+    deleted: boolean;
+  } | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingOrderRef = useRef<string[] | null>(null);
+
+  useEffect(
+    () => () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    },
+    [],
+  );
 
   // Names to offer while typing: everything ever logged, plus whatever is on
   // the list now — an item added before the log existed, or while its row is
@@ -266,8 +403,60 @@ export const ShoppingList = ({
     }
   };
 
+  const showUndo = (item: ShoppingItem, deleted = false) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setLastChecked({ item, deleted });
+    undoTimerRef.current = setTimeout(() => {
+      setLastChecked(null);
+      undoTimerRef.current = null;
+    }, 5000);
+  };
+
+  const handleUndo = async () => {
+    const pending = lastChecked;
+    if (!pending) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = null;
+    setLastChecked(null);
+
+    const item = { ...pending.item, completed: false };
+    try {
+      if (pending.deleted) {
+        const { error } = await supabase.from("shopping_items").insert(item);
+        if (error) throw error;
+        setItems((current) =>
+          current.some((existing) => existing.id === item.id)
+            ? current.map((existing) =>
+                existing.id === item.id ? item : existing,
+              )
+            : [item, ...current],
+        );
+      } else {
+        const { error } = await supabase
+          .from("shopping_items")
+          .update({ completed: false })
+          .eq("id", item.id);
+        if (error) throw error;
+        setItems((current) =>
+          current.map((existing) =>
+            existing.id === item.id
+              ? { ...existing, completed: false }
+              : existing,
+          ),
+        );
+      }
+    } catch (err) {
+      setAlertMessage(`Fikk ikke angret merkingen: ${errorMessage(err)}`);
+    }
+  };
+
   const handleToggle = async (item: ShoppingItem) => {
     const completed = !item.completed;
+    if (!completed && lastChecked?.item.id === item.id) {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+      setLastChecked(null);
+    }
     try {
       // Checking something already in the "already added" list doesn't need a
       // second line: the name is the whole identity there, so the row is
@@ -285,6 +474,7 @@ export const ShoppingList = ({
           if (error) throw error;
 
           setItems((current) => current.filter((i) => i.id !== item.id));
+          showUndo(item, true);
           return;
         }
       }
@@ -298,6 +488,7 @@ export const ShoppingList = ({
       setItems((current) =>
         current.map((i) => (i.id === item.id ? { ...i, completed } : i)),
       );
+      if (completed) showUndo(item);
     } catch (err) {
       setAlertMessage(`Fikk ikke oppdatert varen: ${errorMessage(err)}`);
     }
@@ -404,7 +595,18 @@ export const ShoppingList = ({
 
   const sortItems = (list: ShoppingItem[]) => {
     const sorted = [...list];
-    if (sortMode === "alpha") {
+    if (sortMode === "manual") {
+      const order = new Map(manualOrder.map((id, index) => [id, index]));
+      sorted.sort((a, b) => {
+        const positionA = order.get(a.id);
+        const positionB = order.get(b.id);
+        if (positionA === undefined && positionB === undefined)
+          return b.created_at.localeCompare(a.created_at);
+        if (positionA === undefined) return -1;
+        if (positionB === undefined) return 1;
+        return positionA - positionB;
+      });
+    } else if (sortMode === "alpha") {
       sorted.sort(byName);
     } else if (sortMode === "added") {
       sorted.sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -425,67 +627,110 @@ export const ShoppingList = ({
     return sorted;
   };
 
-  const renderItems = (list: ShoppingItem[], showShop = true) => (
-    <ul className="space-y-2">
-      {list.map((item) =>
-        editing?.id === item.id ? (
-          <li key={item.id}>
-            <Card className="overflow-visible">
-              <form onSubmit={handleUpdateItem}>
-                <div className="grid gap-2 md:grid-cols-2">
-                  <SuggestInput
-                    label="Navn"
-                    value={editing.name}
-                    onChange={(name) => setEditing({ ...editing, name })}
-                    suggestions={suggestions}
-                    autoFocus
-                    className="w-full"
+  const saveOrder = async (orderedIds: string[]) => {
+    try {
+      const results = await Promise.all(
+        orderedIds.map((id, sortOrder) =>
+          supabase
+            .from("shopping_items")
+            .update({ sort_order: sortOrder })
+            .eq("id", id),
+        ),
+      );
+      const failure = results.find((result) => result.error);
+      if (failure?.error) throw failure.error;
+    } catch (err) {
+      setAlertMessage(`Fikk ikke lagret rekkefølgen: ${errorMessage(err)}`);
+    }
+  };
+
+  const handleReorder = (list: ShoppingItem[], reordered: ShoppingItem[]) => {
+    const ordered = sortItems(items);
+    const listIds = new Set(list.map((item) => item.id));
+    let index = 0;
+    const next = ordered.map((item) => {
+      if (!listIds.has(item.id)) return item.id;
+      const replacement = reordered[index];
+      index += 1;
+      return replacement?.id ?? item.id;
+    });
+    pendingOrderRef.current = next;
+    setManualOrder(next);
+  };
+
+  const handleReorderEnd = () => {
+    const ordered = pendingOrderRef.current;
+    pendingOrderRef.current = null;
+    if (ordered) void saveOrder(ordered);
+  };
+
+  const renderItems = (list: ShoppingItem[], showShop = true) => {
+    const rows = list.map((item) => (
+      <ShoppingItemRow
+        key={item.id}
+        item={item}
+        reorderable={sortMode === "manual"}
+        swipeEnabled={!item.completed && editing?.id !== item.id}
+        onSwipeCheck={() => void handleToggle(item)}
+        onReorderEnd={handleReorderEnd}
+      >
+        {editing?.id === item.id ? (
+          <Card className="overflow-visible">
+            <form onSubmit={handleUpdateItem}>
+              <div className="grid gap-2 md:grid-cols-2">
+                <SuggestInput
+                  label="Navn"
+                  value={editing.name}
+                  onChange={(name) => setEditing({ ...editing, name })}
+                  suggestions={suggestions}
+                  autoFocus
+                  className="w-full"
+                />
+                <div className="grid w-full grid-cols-4 gap-2">
+                  <ShopSelect
+                    value={editing.shop}
+                    onChange={(shop) => setEditing({ ...editing, shop })}
+                    className="col-span-2"
                   />
-                  <div className="grid w-full grid-cols-4 gap-2">
-                    <ShopSelect
-                      value={editing.shop}
-                      onChange={(shop) => setEditing({ ...editing, shop })}
-                      className="col-span-2"
-                    />
-                    <Input
-                      type="number"
-                      label="Mengde"
-                      enterKeyHint="done"
-                      min="1"
-                      step="any"
-                      value={editing.amount}
-                      onChange={(e) =>
-                        setEditing({ ...editing, amount: e.target.value })
-                      }
-                    />
-                    <UnitSelect
-                      label="Enhet"
-                      value={editing.unit}
-                      onChange={(unit) => setEditing({ ...editing, unit })}
-                    />
-                  </div>
+                  <Input
+                    type="number"
+                    label="Mengde"
+                    enterKeyHint="done"
+                    min="1"
+                    step="any"
+                    value={editing.amount}
+                    onChange={(e) =>
+                      setEditing({ ...editing, amount: e.target.value })
+                    }
+                  />
+                  <UnitSelect
+                    label="Enhet"
+                    value={editing.unit}
+                    onChange={(unit) => setEditing({ ...editing, unit })}
+                  />
                 </div>
-                <div className="mt-4 flex w-full gap-2">
-                  <Button onClick={() => setEditing(null)} variant="secondary">
-                    Avbryt
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={saving}
-                    className="w-full gap-2 md:w-fit"
-                  >
-                    <Icon icon={ui.checked} className="h-5 w-5" />
-                    {saving ? "Lagrer..." : "Lagre"}
-                  </Button>
-                </div>
-              </form>
-            </Card>
-          </li>
+              </div>
+              <div className="mt-4 flex w-full gap-2">
+                <Button onClick={() => setEditing(null)} variant="secondary">
+                  Avbryt
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={saving}
+                  className="w-full gap-2 md:w-fit"
+                >
+                  <Icon icon={ui.checked} className="h-5 w-5" />
+                  {saving ? "Lagrer..." : "Lagre"}
+                </Button>
+              </div>
+            </form>
+          </Card>
         ) : (
-          <li key={item.id} className="relative">
+          <div className="relative">
             <CheckboxButton
               checked={item.completed}
               onChange={() => handleToggle(item)}
+              onCardClick={() => startEditing(item)}
               label={item.name}
               subLabel={itemSubLabel(item)}
               endLabel={showShop ? itemEndLabel(item) : undefined}
@@ -515,11 +760,27 @@ export const ShoppingList = ({
               label={`Flere valg for ${item.name}`}
               className="absolute top-1/2 right-4 -translate-y-1/2"
             />
-          </li>
-        ),
-      )}
-    </ul>
-  );
+          </div>
+        )}
+      </ShoppingItemRow>
+    ));
+
+    const presence = <AnimatePresence initial={false}>{rows}</AnimatePresence>;
+    if (sortMode === "manual") {
+      return (
+        <Reorder.Group
+          axis="y"
+          values={list}
+          onReorder={(newOrder) => handleReorder(list, newOrder)}
+          className="space-y-2"
+        >
+          {presence}
+        </Reorder.Group>
+      );
+    }
+
+    return <ul className="space-y-2">{presence}</ul>;
+  };
 
   /** The list in the current sort order, split into shop groups if needed. */
   const renderSorted = (list: ShoppingItem[], groupByShop = true) => {
@@ -536,12 +797,23 @@ export const ShoppingList = ({
       else groups.push({ label, items: [item] });
     }
 
-    return groups.map((group) => (
-      <div key={group.label} className="space-y-2">
-        <h3 className="text-text-muted text-sm font-medium">{group.label}</h3>
-        {renderGrouped(group.items)}
-      </div>
-    ));
+    return (
+      <AnimatePresence initial={false}>
+        {groups.map((group) => (
+          <motion.div
+            key={group.label}
+            layout
+            exit={{ opacity: 0, transition: { duration: 0.2 } }}
+            className="space-y-2"
+          >
+            <h3 className="text-text-muted text-sm font-medium">
+              {group.label}
+            </h3>
+            {renderGrouped(group.items)}
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    );
   };
 
   return (
@@ -636,13 +908,12 @@ export const ShoppingList = ({
       </Field>
 
       <div className="space-y-4">
-        {activeItems.length > 0
-          ? renderSorted(activeItems)
-          : completedItems.length === 0 && (
-              <p className="text-text-muted py-8 text-center">
-                Handlelista er tom. Kanskje dere har alt dere trenger?
-              </p>
-            )}
+        {activeItems.length === 0 && completedItems.length === 0 && (
+          <p className="text-text-muted py-8 text-center">
+            Handlelista er tom. Kanskje dere har alt dere trenger?
+          </p>
+        )}
+        {renderSorted(activeItems)}
 
         {completedItems.length > 0 && (
           <div className="flex flex-col gap-4">
@@ -657,6 +928,30 @@ export const ShoppingList = ({
           </div>
         )}
       </div>
+
+      {lastChecked && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-4">
+          <motion.div
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="border-border bg-surface pointer-events-auto flex max-w-full items-center gap-3 rounded-xl border px-4 py-3 shadow-lg"
+          >
+            <span className="truncate text-sm">
+              «{lastChecked.item.name}» er merket som handlet
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              onClick={() => void handleUndo()}
+            >
+              Angre
+            </Button>
+          </motion.div>
+        </div>
+      )}
 
       <Dialog
         open={!!pendingLogDelete}
