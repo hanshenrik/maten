@@ -2,8 +2,10 @@
 import Analytics from "@vercel/analytics/astro";
 import SpeedInsights from "@vercel/speed-insights/astro";
 import { ClientRouter } from "astro:transitions";
+import { Icon } from "astro-icon/components";
 import "../styles/global.css";
 import MainNavigation from "../components/MainNavigation.astro";
+import { ui } from "../utils/icons";
 
 interface Props {
   title: string;
@@ -72,6 +74,20 @@ const showNavigation = !!Astro.locals.user;
   -->
   <body class="bg-bg flex h-dvh flex-col overflow-hidden">
     <div id="app-scroll" class="min-h-0 flex-1 overflow-y-auto">
+      <!--
+        Pull-to-refresh indicator. Its height is driven by the drag script
+        below: 0 while idle, growing with the pull, fixed while refreshing.
+      -->
+      <div id="pull-refresh" aria-hidden="true">
+        <div
+          class="text-text-muted flex h-12 items-center justify-center gap-2"
+        >
+          <Icon id="pull-refresh-icon" name={ui.refresh} class="h-5 w-5" />
+          <span id="pull-refresh-label" class="text-sm"
+            >Dra ned for å oppdatere</span
+          >
+        </div>
+      </div>
       <slot />
     </div>
     {showNavigation && <MainNavigation />}
@@ -211,6 +227,110 @@ const showNavigation = !!Astro.locals.user;
         document.addEventListener("focusout", () =>
           window.setTimeout(unpan, 100),
         );
+      }
+    </script>
+    <script>
+      // Pull-to-refresh: the document never scrolls, only #app-scroll does,
+      // so the browser's own gesture can't fire. Dragging down while the
+      // scroller is at the top grows the #pull-refresh indicator; past the
+      // threshold, releasing reloads the page. Works in PWAs too, since it is
+      // plain DOM and events.
+      {
+        const THRESHOLD = 70;
+        const MAX_PULL = 96;
+        const REFRESHING_HEIGHT = 48;
+
+        const setup = () => {
+          const scroller = document.getElementById("app-scroll");
+          const indicator = document.getElementById("pull-refresh");
+          const icon = document.getElementById("pull-refresh-icon");
+          const label = document.getElementById("pull-refresh-label");
+          if (
+            !scroller ||
+            !indicator ||
+            !icon ||
+            !label ||
+            scroller.dataset.pullRefresh
+          )
+            return;
+          scroller.dataset.pullRefresh = "1";
+
+          let startY = 0;
+          let pulling = false;
+          let distance = 0;
+          let refreshing = false;
+
+          // Dampen the pull so it takes a deliberate drag, not a flick
+          const pulledHeight = () => Math.min(MAX_PULL, distance * 0.5);
+          const setHeight = (px: number) => {
+            indicator.style.height = `${px}px`;
+          };
+
+          scroller.addEventListener("pointerdown", (event) => {
+            if (refreshing) return;
+            if (scroller.scrollTop <= 0) {
+              startY = event.clientY;
+              pulling = true;
+              distance = 0;
+            }
+          });
+          scroller.addEventListener("pointermove", (event) => {
+            if (!pulling || refreshing) return;
+            // The native scroll took over once there was somewhere to go
+            if (scroller.scrollTop > 0) {
+              pulling = false;
+              distance = 0;
+              setHeight(0);
+              icon.style.transform = "";
+              return;
+            }
+            distance = Math.max(0, event.clientY - startY);
+            if (distance > 0) {
+              const height = pulledHeight();
+              setHeight(height);
+              icon.style.transform = `rotate(${Math.min(180, height * 2)}deg)`;
+              label.textContent =
+                height >= THRESHOLD
+                  ? "Slipp for å oppdatere"
+                  : "Dra ned for å oppdatere";
+            }
+          });
+          const endPull = () => {
+            if (!pulling || refreshing) return;
+            pulling = false;
+            if (distance > 0 && pulledHeight() >= THRESHOLD) {
+              refreshing = true;
+              indicator.classList.add("refreshing");
+              setHeight(REFRESHING_HEIGHT);
+              icon.style.transform = "";
+              label.textContent = "Oppdaterer…";
+              window.setTimeout(() => location.reload(), 400);
+            } else {
+              distance = 0;
+              setHeight(0);
+              icon.style.transform = "";
+            }
+          };
+          scroller.addEventListener("pointerup", endPull);
+          scroller.addEventListener("pointercancel", endPull);
+          // A drag that moved shouldn't also click whatever it ended on
+          scroller.addEventListener(
+            "click",
+            (event) => {
+              if (distance > 10) {
+                event.preventDefault();
+                event.stopPropagation();
+                distance = 0;
+              }
+            },
+            true,
+          );
+        };
+
+        setup();
+        // The router swaps <body> on every navigation, so re-arm on the new
+        // #app-scroll each time (guarded against double setup above).
+        document.addEventListener("astro:page-load", setup);
       }
     </script>
     <script>

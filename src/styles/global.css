@@ -104,3 +104,24 @@ html[data-keyboard-user] :focus-visible {
   --tw-prose-th-borders: var(--color-border);
   --tw-prose-td-borders: var(--color-border);
 }
+
+/*
+ * Pull-to-refresh indicator at the top of #app-scroll. The drag script sets
+ * its height directly; the transition only animates the snap back and the
+ * settle into the refreshing height.
+ */
+#pull-refresh {
+  height: 0;
+  overflow: hidden;
+  transition: height 0.25s ease;
+}
+
+#pull-refresh.refreshing #pull-refresh-icon {
+  animation: pull-refresh-spin 0.8s linear infinite;
+}
+
+@keyframes pull-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
