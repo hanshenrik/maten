@@ -82,6 +82,7 @@ export interface ShoppingItem {
   amount: number | null;
   unit: string;
   completed: boolean;
+  sort_order?: number | null;
   /** The grocery shop an item belongs to, if any */
   shop: string | null;
   notes?: string | null;
