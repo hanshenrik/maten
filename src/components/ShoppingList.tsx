@@ -486,6 +486,7 @@ export const ShoppingList = ({
             <CheckboxButton
               checked={item.completed}
               onChange={() => handleToggle(item)}
+              onCardClick={() => startEditing(item)}
               label={item.name}
               subLabel={itemSubLabel(item)}
               endLabel={showShop ? itemEndLabel(item) : undefined}
