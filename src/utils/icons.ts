@@ -29,6 +29,7 @@ export const ui = {
   chevronRight: "hugeicons:arrow-right-01",
   search: "hugeicons:search-01",
   dragHandle: "hugeicons:drag-drop",
+  refresh: "hugeicons:refresh",
   image: "hugeicons:image-02",
   basket: "hugeicons:shopping-basket-01",
   plate: "hugeicons:plate",

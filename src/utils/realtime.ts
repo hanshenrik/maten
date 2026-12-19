@@ -16,6 +16,47 @@ export interface ActiveUser extends PresenceUser {
 
 const PRESENCE_KEY = "user";
 
+type ChannelStatus = "SUBSCRIBED" | "TIMED_OUT" | "CHANNEL_ERROR" | "CLOSED";
+
+/**
+ * Subscribes a channel and rejoins it when the join fails or times out, with
+ * exponential backoff. A backgrounded PWA or a flaky mobile network can drop
+ * or reject the join; without this the channel stays dead and the page goes
+ * stale until a manual refresh. `build` must return a fresh, unsubscribed
+ * channel on every call.
+ */
+function subscribeWithRetry(
+  build: (onStatus: (status: ChannelStatus) => void) => RealtimeChannel,
+): () => void {
+  let cancelled = false;
+  let channel: RealtimeChannel | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+
+  const subscribe = () => {
+    if (cancelled) return;
+    channel = build((status) => {
+      if (cancelled || status === "SUBSCRIBED" || status === "CLOSED") return;
+      // TIMED_OUT or CHANNEL_ERROR: drop the channel and join again
+      attempt += 1;
+      const delay = Math.min(30_000, 1_000 * 2 ** attempt);
+      retryTimer = setTimeout(() => {
+        if (cancelled) return;
+        if (channel) void supabase.removeChannel(channel);
+        subscribe();
+      }, delay);
+    });
+  };
+
+  subscribe();
+
+  return () => {
+    cancelled = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (channel) void supabase.removeChannel(channel);
+  };
+}
+
 /** What the channel name for a household's shopping list is built from. */
 export const shoppingChannelName = (householdId: string) =>
   `shopping:${householdId}`;
@@ -54,27 +95,30 @@ export function trackPresence(
     return users;
   };
 
-  channel = supabase
-    .channel(presenceChannelName(householdId), {
-      config: { presence: { key: PRESENCE_KEY } },
-    })
-    .on("presence", { event: "sync" }, () => {
-      if (!cancelled) onChange(toActiveUsers());
-    })
-    .subscribe(async (status) => {
-      if (cancelled) return;
-      if (status === "SUBSCRIBED") {
-        await channel?.track(user);
-      }
-    });
+  const teardown = subscribeWithRetry((onStatus) => {
+    channel = supabase
+      .channel(presenceChannelName(householdId), {
+        config: { presence: { key: PRESENCE_KEY } },
+      })
+      .on("presence", { event: "sync" }, () => {
+        if (!cancelled) onChange(toActiveUsers());
+      })
+      .subscribe((status) => {
+        onStatus(status);
+        if (!cancelled && status === "SUBSCRIBED") {
+          void channel?.track(user);
+        }
+      });
+    return channel;
+  });
 
   return () => {
     cancelled = true;
     const toRemove = channel;
     if (toRemove) {
       void toRemove.untrack();
-      void supabase.removeChannel(toRemove);
     }
+    teardown();
   };
 }
 
@@ -106,47 +150,46 @@ export function subscribeShoppingChanges(
   householdId: string,
   apply: (change: ShoppingChange) => void,
 ): () => void {
-  const channel = supabase
-    .channel(shoppingChannelName(householdId))
-    .on<Row>(
-      "postgres_changes",
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "shopping_items",
-        filter: `household_id=eq.${householdId}`,
-      },
-      (payload) => apply({ type: "INSERT", row: payload.new }),
-    )
-    .on<Row>(
-      "postgres_changes",
-      {
-        event: "UPDATE",
-        schema: "public",
-        table: "shopping_items",
-        filter: `household_id=eq.${householdId}`,
-      },
-      (payload) => apply({ type: "UPDATE", row: payload.new }),
-    )
-    .on<Row>(
-      "postgres_changes",
-      {
-        event: "DELETE",
-        schema: "public",
-        table: "shopping_items",
-        filter: `household_id=eq.${householdId}`,
-      },
-      (payload) => {
-        // Deletes only carry the old row's primary key.
-        const id = payload.old.id;
-        if (id) apply({ type: "DELETE", id });
-      },
-    )
-    .subscribe();
-
-  return () => {
-    void supabase.removeChannel(channel);
-  };
+  return subscribeWithRetry((onStatus) => {
+    const channel = supabase
+      .channel(shoppingChannelName(householdId))
+      .on<Row>(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "shopping_items",
+          filter: `household_id=eq.${householdId}`,
+        },
+        (payload) => apply({ type: "INSERT", row: payload.new }),
+      )
+      .on<Row>(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "shopping_items",
+          filter: `household_id=eq.${householdId}`,
+        },
+        (payload) => apply({ type: "UPDATE", row: payload.new }),
+      )
+      .on<Row>(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "shopping_items",
+          filter: `household_id=eq.${householdId}`,
+        },
+        (payload) => {
+          // Deletes only carry the old row's primary key.
+          const id = payload.old.id;
+          if (id) apply({ type: "DELETE", id });
+        },
+      )
+      .subscribe(onStatus);
+    return channel;
+  });
 }
 
 /** The pieces of a `shopping_item_log` row the suggestions need. */
@@ -169,34 +212,33 @@ export function subscribeShoppingLogChanges(
   householdId: string,
   apply: (change: ShoppingLogChange) => void,
 ): () => void {
-  const channel = supabase
-    .channel(shoppingLogChannelName(householdId))
-    .on<ShoppingLogRow>(
-      "postgres_changes",
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "shopping_item_log",
-        filter: `household_id=eq.${householdId}`,
-      },
-      (payload) => apply({ type: "INSERT", row: payload.new }),
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "DELETE",
-        schema: "public",
-        table: "shopping_item_log",
-        filter: `household_id=eq.${householdId}`,
-      },
-      (payload) => {
-        const id = payload.old.id;
-        if (id) apply({ type: "DELETE", id });
-      },
-    )
-    .subscribe();
-
-  return () => {
-    void supabase.removeChannel(channel);
-  };
+  return subscribeWithRetry((onStatus) => {
+    const channel = supabase
+      .channel(shoppingLogChannelName(householdId))
+      .on<ShoppingLogRow>(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "shopping_item_log",
+          filter: `household_id=eq.${householdId}`,
+        },
+        (payload) => apply({ type: "INSERT", row: payload.new }),
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "shopping_item_log",
+          filter: `household_id=eq.${householdId}`,
+        },
+        (payload) => {
+          const id = payload.old.id;
+          if (id) apply({ type: "DELETE", id });
+        },
+      )
+      .subscribe(onStatus);
+    return channel;
+  });
 }
