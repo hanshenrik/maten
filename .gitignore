@@ -10,3 +10,5 @@ supabase/.temp
 
 # Keep the template, ignore real secrets
 !.env.example
+
+.DS_STORE
