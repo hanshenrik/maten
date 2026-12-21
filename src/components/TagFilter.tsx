@@ -1,7 +1,7 @@
 import React from "react";
 import { navigate } from "astro:transitions/client";
 import { Icon } from "./ui/Icon";
-import { SearchableMultiSelect } from "./ui/SearchableSelect";
+import { NativeSelect } from "./forms/NativeSelect";
 import { ui } from "../utils/icons";
 
 interface TagFilterProps {
@@ -26,31 +26,28 @@ export const TagFilter = ({ allTags, selected }: TagFilterProps) => {
     navigate(url.href);
   };
 
+  const addTag = (tag: string) => {
+    if (!tag || selected.includes(tag)) return;
+    setSelected([...selected, tag]);
+  };
+
   const removeTag = (tag: string) =>
     setSelected(selected.filter((tag2) => tag2 !== tag));
 
+  // Tags already selected are shown as chips below, not re-picked
+  const options = allTags
+    .filter((tag) => !selected.includes(tag))
+    .map((tag) => ({ value: tag, label: tag }));
+
   return (
     <div className="mb-6 flex flex-wrap items-center gap-2">
-      <SearchableMultiSelect
+      <NativeSelect
         className="w-full max-w-64"
-        items={allTags}
-        value={selected}
-        onChange={setSelected}
-        getKey={(tag) => tag}
-        getLabel={(tag) => tag}
+        options={options}
+        value=""
+        onChange={addTag}
         ariaLabel="Filtrer på tags"
         placeholder="Filtrer på tags …"
-        noResultsLabel="Ingen tags treff"
-        renderItem={(tag, isSelected) => (
-          <span className="flex items-center gap-2">
-            <span className="w-4">
-              {isSelected && (
-                <Icon icon={ui.checked} className="text-primary h-4 w-4" />
-              )}
-            </span>
-            {tag}
-          </span>
-        )}
       />
       {selected.map((tag) => (
         <span

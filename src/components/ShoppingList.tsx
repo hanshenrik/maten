@@ -22,6 +22,7 @@ import {
 import { CheckboxButton } from "./forms/CheckboxButton";
 import { Field } from "./forms/Field";
 import { Input } from "./forms/Input";
+import { NativeSelect } from "./forms/NativeSelect";
 import { ShopSelect } from "./forms/ShopSelect";
 import { SuggestInput } from "./forms/SuggestInput";
 import { UnitSelect } from "./forms/UnitSelect";
@@ -31,7 +32,6 @@ import { Details } from "./ui/Details";
 import { Dialog } from "./ui/Dialog";
 import { DotMenu, dotMenuSeparator } from "./ui/DotMenu";
 import { Hr } from "./ui/Hr";
-import { SearchableSelect } from "./ui/SearchableSelect";
 
 interface ShoppingListProps {
   initialItems: ShoppingItem[];
@@ -887,8 +887,8 @@ export const ShoppingList = ({
       <Hr />
 
       <Field label="Sorter" htmlFor="shopping-sort" className="w-fit self-end">
-        <SearchableSelect
-          items={SORT_OPTIONS}
+        <NativeSelect
+          options={SORT_OPTIONS}
           value={sortMode}
           onChange={(value) => {
             const mode = value as SortMode;
@@ -899,10 +899,7 @@ export const ShoppingList = ({
               // Sorting still works for this visit without persistence
             }
           }}
-          getKey={(option) => option.value}
-          getLabel={(option) => option.label}
           id="shopping-sort"
-          placeholder="Sorter"
           className="w-40"
         />
       </Field>
