@@ -17,7 +17,6 @@ import {
 import {
   formatItemAmount,
   planShoppingListAdditions,
-  shoppingItemKey,
 } from "../utils/shoppingList";
 import { CheckboxButton } from "./forms/CheckboxButton";
 import { Field } from "./forms/Field";
@@ -312,22 +311,11 @@ export const ShoppingList = ({
     setSaving(true);
 
     try {
-      // Adding something that's already been bought takes it off the
-      // "already added" list instead of starting a duplicate line.
-      const bought = completedItems.find(
-        (item) =>
-          shoppingItemKey(item.name, item.unit) ===
-          shoppingItemKey(draft.name.trim(), draft.unit),
-      );
-
       const { updates, inserts } = planShoppingListAdditions(
-        // Completed items are already bought, so only a name match merges
-        // into one. No amount means one of the thing, so adding it again
-        // gives you 2.
-        [
-          ...activeItems.map((item) => ({ ...item, amount: item.amount ?? 1 })),
-          ...(bought ? [{ ...bought, amount: bought.amount ?? 1 }] : []),
-        ],
+        // Only active items merge — a completed item stays untouched and the
+        // new amount starts a fresh line. No amount means one of the thing,
+        // so adding it again gives you 2.
+        activeItems.map((item) => ({ ...item, amount: item.amount ?? 1 })),
         [
           {
             name: draft.name.trim(),
