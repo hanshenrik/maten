@@ -32,7 +32,8 @@ const tagSuggestions = [
 ].sort((a, b) => a.localeCompare(b, "no"));
 ---
 
-<BaseLayout title={`Endre ${recipe.title}`}>
+<!-- An accidental refresh here would lose unsaved changes -->
+<BaseLayout title={`Endre ${recipe.title}`} pullToRefresh={false}>
   <Page size="md">
     <PageHeader
       title="Endre oppskrift"

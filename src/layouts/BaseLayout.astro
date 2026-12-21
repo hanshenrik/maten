@@ -10,11 +10,14 @@ import { ui } from "../utils/icons";
 interface Props {
   title: string;
   description?: string;
+  /** Set to false on pages where an accidental refresh would lose work, e.g. forms */
+  pullToRefresh?: boolean;
 }
 
 const {
   title,
   description = "Maten – din venn på kjøkkenet. Lag menyer, lagre oppskrifter og få matinnkjøpene unnagjort på et blunk.",
+  pullToRefresh = true,
 } = Astro.props;
 
 // The navigation only makes sense once you're in
@@ -77,17 +80,21 @@ const showNavigation = !!Astro.locals.user;
       <!--
         Pull-to-refresh indicator. Its height is driven by the drag script
         below: 0 while idle, growing with the pull, fixed while refreshing.
+        Not rendered on pages that opt out via pullToRefresh={false}; the
+        script no-ops there since the indicator is missing.
       -->
-      <div id="pull-refresh" aria-hidden="true">
-        <div
-          class="text-text-muted flex h-12 items-center justify-center gap-2"
-        >
-          <Icon id="pull-refresh-icon" name={ui.refresh} class="h-5 w-5" />
-          <span id="pull-refresh-label" class="text-sm"
-            >Dra ned for å oppdatere</span
-          >
-        </div>
-      </div>
+      {
+        pullToRefresh && (
+          <div id="pull-refresh" aria-hidden="true">
+            <div class="text-text-muted flex h-12 items-center justify-center gap-2">
+              <Icon id="pull-refresh-icon" name={ui.refresh} class="h-5 w-5" />
+              <span id="pull-refresh-label" class="text-sm">
+                Dra ned for å oppdatere
+              </span>
+            </div>
+          </div>
+        )
+      }
       <slot />
     </div>
     {showNavigation && <MainNavigation />}
@@ -235,6 +242,15 @@ const showNavigation = !!Astro.locals.user;
       // scroller is at the top grows the #pull-refresh indicator; past the
       // threshold, releasing reloads the page. Works in PWAs too, since it is
       // plain DOM and events.
+      //
+      // Mouse and pen drags arrive as pointer events, which the browser never
+      // claims. Touch drags are different: on a scrollable element the
+      // browser claims a vertical pan as its own (native refresh, overscroll)
+      // and fires pointercancel/touchcancel, cutting the gesture off — which
+      // is why the pull only worked on pages too short to scroll. Touch
+      // events can be prevented, so the touch path preventDefaults the
+      // downward drag at the top and drives the indicator itself, while
+      // upward and sideways drags are left to native scrolling.
       {
         const THRESHOLD = 70;
         const MAX_PULL = 96;
@@ -255,6 +271,7 @@ const showNavigation = !!Astro.locals.user;
             return;
           scroller.dataset.pullRefresh = "1";
 
+          let startX = 0;
           let startY = 0;
           let pulling = false;
           let distance = 0;
@@ -265,26 +282,46 @@ const showNavigation = !!Astro.locals.user;
           const setHeight = (px: number) => {
             indicator.style.height = `${px}px`;
           };
+          const resetVisuals = () => {
+            setHeight(0);
+            icon.style.transform = "";
+          };
 
-          scroller.addEventListener("pointerdown", (event) => {
-            if (refreshing) return;
-            if (scroller.scrollTop <= 0) {
-              startY = event.clientY;
-              pulling = true;
-              distance = 0;
+          // Elements that disable native touch handling (touch-action: none),
+          // like the shopping list's drag handle, own their gestures; a drag
+          // starting on one must not turn into a refresh.
+          const ownsGesture = (target: EventTarget | null) => {
+            let el = target instanceof Element ? target : null;
+            while (el && el !== scroller) {
+              if (getComputedStyle(el).touchAction === "none") return true;
+              el = el.parentElement;
             }
-          });
-          scroller.addEventListener("pointermove", (event) => {
+            return false;
+          };
+
+          const beginPull = (
+            x: number,
+            y: number,
+            target: EventTarget | null,
+          ) => {
+            distance = 0;
+            if (refreshing || ownsGesture(target)) return;
+            if (scroller.scrollTop <= 0) {
+              startX = x;
+              startY = y;
+              pulling = true;
+            }
+          };
+          const movePull = (y: number) => {
             if (!pulling || refreshing) return;
             // The native scroll took over once there was somewhere to go
             if (scroller.scrollTop > 0) {
               pulling = false;
               distance = 0;
-              setHeight(0);
-              icon.style.transform = "";
+              resetVisuals();
               return;
             }
-            distance = Math.max(0, event.clientY - startY);
+            distance = Math.max(0, y - startY);
             if (distance > 0) {
               const height = pulledHeight();
               setHeight(height);
@@ -294,7 +331,7 @@ const showNavigation = !!Astro.locals.user;
                   ? "Slipp for å oppdatere"
                   : "Dra ned for å oppdatere";
             }
-          });
+          };
           const endPull = () => {
             if (!pulling || refreshing) return;
             pulling = false;
@@ -306,13 +343,75 @@ const showNavigation = !!Astro.locals.user;
               label.textContent = "Oppdaterer…";
               window.setTimeout(() => location.reload(), 400);
             } else {
-              distance = 0;
-              setHeight(0);
-              icon.style.transform = "";
+              // distance is left in place for the click suppressor below
+              resetVisuals();
             }
           };
-          scroller.addEventListener("pointerup", endPull);
-          scroller.addEventListener("pointercancel", endPull);
+          // A gesture the browser took over (or the user reversed) must not
+          // end in a refresh
+          const cancelPull = () => {
+            if (!pulling || refreshing) return;
+            pulling = false;
+            distance = 0;
+            resetVisuals();
+          };
+
+          // Mouse and pen: pointer events are never claimed by scrolling.
+          scroller.addEventListener("pointerdown", (event) => {
+            if (event.pointerType !== "touch")
+              beginPull(event.clientX, event.clientY, event.target);
+          });
+          scroller.addEventListener("pointermove", (event) => {
+            if (event.pointerType !== "touch") movePull(event.clientY);
+          });
+          scroller.addEventListener("pointerup", (event) => {
+            if (event.pointerType !== "touch") endPull();
+          });
+          scroller.addEventListener("pointercancel", (event) => {
+            if (event.pointerType !== "touch") cancelPull();
+          });
+
+          // Touch: preventing the move keeps the browser from claiming the
+          // drag as a native pan, which would otherwise cancel the gesture.
+          // Only a downward, mostly vertical drag at the top is claimed;
+          // anything else is handed back to native scrolling.
+          scroller.addEventListener(
+            "touchstart",
+            (event) => {
+              if (event.touches.length === 1)
+                beginPull(
+                  event.touches[0].clientX,
+                  event.touches[0].clientY,
+                  event.target,
+                );
+            },
+            { passive: true },
+          );
+          scroller.addEventListener(
+            "touchmove",
+            (event) => {
+              if (!pulling || refreshing) return;
+              if (event.touches.length !== 1) {
+                cancelPull();
+                return;
+              }
+              const x = event.touches[0].clientX;
+              const y = event.touches[0].clientY;
+              const dx = x - startX;
+              const dy = y - startY;
+              if (dy < 0 || scroller.scrollTop > 0 || Math.abs(dx) > dy) {
+                cancelPull();
+                return;
+              }
+              if (dy === 0) return;
+              event.preventDefault();
+              movePull(y);
+            },
+            { passive: false },
+          );
+          scroller.addEventListener("touchend", endPull);
+          scroller.addEventListener("touchcancel", cancelPull);
+
           // A drag that moved shouldn't also click whatever it ended on
           scroller.addEventListener(
             "click",
@@ -320,8 +419,8 @@ const showNavigation = !!Astro.locals.user;
               if (distance > 10) {
                 event.preventDefault();
                 event.stopPropagation();
-                distance = 0;
               }
+              distance = 0;
             },
             true,
           );

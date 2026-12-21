@@ -20,7 +20,8 @@ const tagSuggestions = [
 ].sort((a, b) => a.localeCompare(b, "no"));
 ---
 
-<BaseLayout title="Ny godbit">
+<!-- An accidental refresh here would lose unsaved changes -->
+<BaseLayout title="Ny godbit" pullToRefresh={false}>
   <Page size="sm">
     <PageHeader
       title="Lagre en ny godbit"
